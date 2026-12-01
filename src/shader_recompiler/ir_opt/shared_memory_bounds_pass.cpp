@@ -33,6 +33,7 @@ std::optional<u32> SharedAccessBytes(IR::Opcode opcode) {
     case IR::Opcode::SharedAtomicOr32:
     case IR::Opcode::SharedAtomicXor32:
     case IR::Opcode::SharedAtomicExchange32:
+    case IR::Opcode::SharedAtomicCompareExchange32:
         return 4;
     case IR::Opcode::LoadSharedU64:
     case IR::Opcode::WriteSharedU64:

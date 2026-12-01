@@ -122,6 +122,29 @@ TEST_CASE("SharedMemoryBoundsPass selects a dynamic offset against the access si
     REQUIRE(compare->Arg(1).U32() == Sink - 8);
 }
 
+TEST_CASE("SharedMemoryBoundsPass bounds shared compare-exchange", "[shader]") {
+    OneBlock test;
+    IR::IREmitter ir{*test.block};
+    (void)ir.SharedAtomicCompareExchange(ir.Imm32(Sink - 4), ir.Imm32(0), ir.Imm32(1));
+    (void)ir.SharedAtomicCompareExchange(ir.Imm32(40000), ir.Imm32(0), ir.Imm32(1));
+    const IR::U32 offset{ir.LocalInvocationIdX()};
+    (void)ir.SharedAtomicCompareExchange(offset, ir.Imm32(0), ir.Imm32(1));
+
+    Shader::Optimization::SharedMemoryBoundsPass(test.program, SharedSize);
+
+    REQUIRE(ImmediateOffset(test.Find(IR::Opcode::SharedAtomicCompareExchange32, 0)) == Sink - 4);
+    REQUIRE(ImmediateOffset(test.Find(IR::Opcode::SharedAtomicCompareExchange32, 1)) == Sink);
+    IR::Inst* const dynamic{test.Find(IR::Opcode::SharedAtomicCompareExchange32, 2)};
+    REQUIRE(dynamic != nullptr);
+    IR::Inst* const select{dynamic->Arg(0).InstRecursive()};
+    REQUIRE(select->GetOpcode() == IR::Opcode::SelectU32);
+    REQUIRE(select->Arg(1).InstRecursive() == offset.InstRecursive());
+    REQUIRE(select->Arg(2).U32() == Sink);
+    IR::Inst* const compare{select->Arg(0).InstRecursive()};
+    REQUIRE(compare->GetOpcode() == IR::Opcode::ULessThanEqual);
+    REQUIRE(compare->Arg(1).U32() == Sink - 4);
+}
+
 TEST_CASE("SharedMemoryBoundsPass leaves other instructions alone", "[shader]") {
     OneBlock test;
     IR::IREmitter ir{*test.block};
