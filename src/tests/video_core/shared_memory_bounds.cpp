@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <deque>
+#include <utility>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -40,19 +42,48 @@ u32 ImmediateOffset(const IR::Inst* inst) {
 }
 } // Anonymous namespace
 
-TEST_CASE("SharedMemoryBoundsPass keeps accesses that fit", "[shader]") {
+TEST_CASE("SharedMemoryBoundsPass keeps accesses that end before the sink", "[shader]") {
     OneBlock test;
     IR::IREmitter ir{*test.block};
-    (void)ir.LoadShared(8, false, ir.Imm32(32767));
-    ir.WriteShared(32, ir.Imm32(32764), ir.Imm32(1));
-    ir.WriteShared(128, ir.Imm32(32752),
+    (void)ir.LoadShared(8, false, ir.Imm32(Sink - 1));
+    ir.WriteShared(32, ir.Imm32(Sink - 4), ir.Imm32(1));
+    ir.WriteShared(128, ir.Imm32(Sink - 16),
                    ir.CompositeConstruct(ir.Imm32(1), ir.Imm32(2), ir.Imm32(3), ir.Imm32(4)));
 
     Shader::Optimization::SharedMemoryBoundsPass(test.program, SharedSize);
 
-    REQUIRE(ImmediateOffset(test.Find(IR::Opcode::LoadSharedU8)) == 32767);
-    REQUIRE(ImmediateOffset(test.Find(IR::Opcode::WriteSharedU32)) == 32764);
-    REQUIRE(ImmediateOffset(test.Find(IR::Opcode::WriteSharedU128)) == 32752);
+    REQUIRE(ImmediateOffset(test.Find(IR::Opcode::LoadSharedU8)) == Sink - 1);
+    REQUIRE(ImmediateOffset(test.Find(IR::Opcode::WriteSharedU32)) == Sink - 4);
+    REQUIRE(ImmediateOffset(test.Find(IR::Opcode::WriteSharedU128)) == Sink - 16);
+}
+
+TEST_CASE("SharedMemoryBoundsPass keeps the sink apart from every access it keeps", "[shader]") {
+    // A redirected store must not change what a kept access reads (a guest write at 40000 must
+    // not show up in a guest read at 32752), so no kept access may touch the sink's bytes.
+    OneBlock test;
+    IR::IREmitter ir{*test.block};
+    std::vector<std::pair<u32, u32>> accesses; // original offset, bytes; in instruction order
+    for (u32 offset = SharedSize - 48; offset < SharedSize; ++offset) {
+        for (const u32 bits : {8U, 32U, 128U}) {
+            (void)ir.LoadShared(bits, false, ir.Imm32(offset));
+            accesses.emplace_back(offset, bits / 8);
+        }
+    }
+
+    Shader::Optimization::SharedMemoryBoundsPass(test.program, SharedSize);
+
+    size_t i = 0;
+    for (IR::Inst& inst : test.block->Instructions()) {
+        REQUIRE(i < accesses.size());
+        const auto [original, bytes] = accesses[i++];
+        const u32 offset{ImmediateOffset(&inst)};
+        if (original + bytes <= Sink) {
+            REQUIRE(offset == original);
+        } else {
+            REQUIRE(offset == Sink);
+        }
+    }
+    REQUIRE(i == accesses.size());
 }
 
 TEST_CASE("SharedMemoryBoundsPass sends accesses past the end to the sink", "[shader]") {
@@ -88,7 +119,7 @@ TEST_CASE("SharedMemoryBoundsPass selects a dynamic offset against the access si
     IR::Inst* const compare{select->Arg(0).InstRecursive()};
     REQUIRE(compare->GetOpcode() == IR::Opcode::ULessThanEqual);
     REQUIRE(compare->Arg(0).InstRecursive() == offset.InstRecursive());
-    REQUIRE(compare->Arg(1).U32() == SharedSize - 8);
+    REQUIRE(compare->Arg(1).U32() == Sink - 8);
 }
 
 TEST_CASE("SharedMemoryBoundsPass leaves other instructions alone", "[shader]") {

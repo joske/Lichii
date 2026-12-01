@@ -49,10 +49,13 @@ std::optional<u32> SharedAccessBytes(IR::Opcode opcode) {
 } // Anonymous namespace
 
 void SharedMemoryBoundsPass(IR::Program& program, u32 shared_memory_size) {
-    // Accesses that do not fit in the shared memory the shader got are sent to its last 16 bytes
-    // instead, so they stay inside the allocation. Their results are wrong, and redirected stores
-    // from different invocations may race on those bytes.
-    if (shared_memory_size < 16) {
+    // The last 16 bytes of the shared memory the shader got are a sink: accesses that do not end
+    // before it are sent there instead, so they stay inside the allocation. Their results are
+    // wrong, and redirected stores from different invocations may race on those bytes, but no
+    // access that is kept touches them, so a redirected store never changes what a kept access
+    // reads. Guest accesses to those last 16 bytes are redirected too.
+    // Leave room for the sink plus the widest access below it.
+    if (shared_memory_size < 32) {
         return;
     }
     const u32 sink{(shared_memory_size - 16) & ~15U};
@@ -62,7 +65,7 @@ void SharedMemoryBoundsPass(IR::Program& program, u32 shared_memory_size) {
             if (!bytes) {
                 continue;
             }
-            const u32 last{shared_memory_size - *bytes};
+            const u32 last{sink - *bytes};
             const IR::Value offset{inst.Arg(0)};
             if (offset.IsImmediate()) {
                 if (offset.U32() > last) {
